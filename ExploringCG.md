@@ -67,6 +67,7 @@ Working draft (notes and citations), November 2026
 - **Sorting (by render state):** ordering draw calls so that meshes with the same render state are drawn together, minimising state changes (see more: [Book IV](#414-book-iv-solutions))
 - **Ring buffer:** bounded FIFO with a read and a write position (single producer, single consumer); used for the GPU main command buffer; positions as array indices or as a "virtual stream" counter (see more: [Ring buffers](#supplementary-to-part-1-ring-buffers-and-queues-20))
 - **Tiling / swizzling:** non-linear memory layouts for textures (tiles, Morton/Z-order) that keep 2D neighbours in the same cache line; hardware-specific, so the driver converts uploads (see more: [Swizzling](#supplementary-to-part-1-texture-tiling-and-swizzling-19))
+- **Post-transform vertex cache:** reuse of already shaded vertices that several triangles share (each vertex is used by about 6 triangles in a closed mesh); on unified-shader GPUs a per-batch cache of 16–64 vertices rather than a FIFO (see more: [Giesen, Part 3](#part-3-3d-pipeline-overview-vertex-processing))
 - **Readback / sync point:** copying GPU results back to the CPU; asynchronous with fences, or synchronous at a sync point; a sync point makes the CPU wait until the GPU has finished all work, so the GPU drains, idles and must ramp up again (see more: [Life of a triangle](#42-life-of-a-triangle-nvidias-logical-pipeline-2))
 
 ---
@@ -538,7 +539,7 @@ Source: <https://fgiesen.wordpress.com/2011/07/09/a-trip-through-the-graphics-pi
 |---|---|---|---|
 | 1 | Introduction; the software stack | ✅ | driver overhead, command buffers (topic 1) |
 | 2 | GPU memory architecture and the command processor | ✅ | command processor, CPU–GPU sync (topics 1, 2) |
-| 3 | 3D pipeline overview, vertex processing | ⬜ | vertex fetch, vertex shading |
+| 3 | 3D pipeline overview, vertex processing | ✅ | vertex fetch, vertex shading |
 | 4 | Texture samplers | ⬜ | background |
 | 5 | Primitive assembly, clip/cull, projection, viewport transform | ⬜ | hardware culling vs object culling |
 | 6 | (Triangle) rasterisation and setup | ⬜ | small/thin triangles |
@@ -664,10 +665,25 @@ Source: <https://fgiesen.wordpress.com/2011/07/02/a-trip-through-the-graphics-pi
 - The general pattern: "GPUs are all about throughput over latency; don't wait for results that aren't there yet, do something else instead!" [[3](#ref-giesen), Part 2].
 - DRAM is a 2D grid of rows and columns, and an access always reads a whole row, so accessing memory within one DRAM row is much cheaper than the same amount spread over several rows. Peak bandwidth is reachable only by reading full rows, not a few bytes all over memory ("this will be on the exam") [[3](#ref-giesen), Part 2].
 - Modern GPUs have several memory controllers, each with several memory banks, behind a wide hub [[3](#ref-giesen), Part 2].
+- How a DRAM read works (background from Wikipedia, linked by Giesen) [[21](#ref-wiki-dram)]:
+  - The memory is a rectangular array of cells, one capacitor and one transistor per bit. Horizontal *word-lines* select a row; vertical *bit-lines* connect the cells of a column to *sense amplifiers*.
+  - Reading: the bit-lines are precharged to a middle voltage, the row's word-line connects all cells of that row to their bit-lines, and the sense amplifiers amplify the tiny voltage differences. The row is now *open*: every cell of the row has been sensed and latched at once.
+  - A column address then selects which latched bits go to the data bus. Further reads from the *same* open row need no new row opening, so they are much faster.
+  - Reading discharges the cells, so the sense amplifiers write the values back (an implicit refresh). Before another row can be opened, the current one is closed and the bit-lines precharged again.
+  - The quoted access time is the time to open a row and deliver the first data; further reads from an open row are much faster. Cells leak charge and must be refreshed (typically every row within 64 ms).
+  - Consequence for GPUs: bandwidth comes from reading long runs of one row; scattered accesses pay a row open/close each time.
 
 ![Bandwidth and latency](figures/g2-bandwidth-latency.svg)
 
 *Figure 23.* Peak bandwidth and memory latency of a 2011 CPU, GPU and PCIe link, using Giesen’s numbers. Own diagram after [[3](#ref-giesen), Part 2].
+
+![DRAM rows](figures/g2-dram-rows.svg)
+
+*Figure 24.* Eight reads from one open row need one row activation; eight scattered reads need eight. Own diagram after [[21](#ref-wiki-dram)], [[3](#ref-giesen), Part 2].
+
+![GPU memory path](figures/g2-gpu-memory.svg)
+
+*Figure 25.* The GPU memory path: several GDDR controllers behind a memory hub, the MMU (or a simple multiplexer), and the PCIe host controller ("massive BW, long latency" vs "not-so-massive BW, even longer latency"). Redrawn after the original sketch by Giesen [[3](#ref-giesen), Part 2] (CC0): <http://www.farbrausch.de/~fg/gpu/gpu_memory.jpg>.
 
 **The PCIe host interface**
 
@@ -686,7 +702,11 @@ Source: <https://fgiesen.wordpress.com/2011/07/02/a-trip-through-the-graphics-pi
 
 ![Command processor](figures/g2-command-processor.svg)
 
-*Figure 24.* The command processor: a prefetching FIFO, command decode, and units for 2D, 3D, compute, jumps/calls and synchronisation with CPU-visible status registers. Own diagram after [[3](#ref-giesen), Part 2].
+*Figure 26.* The command processor: a prefetching FIFO, command decode, and units for 2D, 3D, compute, jumps/calls and synchronisation with CPU-visible status registers. Own diagram after [[3](#ref-giesen), Part 2].
+
+![Command processor, detailed](figures/g2-command-processor-detail.svg)
+
+*Figure 27.* The command processor in detail: prefetcher and long FIFO, decode and dispatch to the 2D unit, 3D front end and compute pipe; internally a sync/wait unit with public registers, a jump/call unit that sets a new command-buffer pointer, and completion events coming back. Redrawn after the original sketch by Giesen [[3](#ref-giesen), Part 2] (CC0): <http://www.farbrausch.de/~fg/gpu/command_processor.jpg>.
 
 **State changes in a parallel machine**
 
@@ -712,7 +732,7 @@ Source: <https://fgiesen.wordpress.com/2011/07/02/a-trip-through-the-graphics-pi
 
 ![Fences](figures/g2-fences.svg)
 
-*Figure 25.* Fences: each command buffer writes its sequence id to a status register, so the CPU knows which buffers are finished. Own diagram after [[3](#ref-giesen), Part 2].
+*Figure 28.* Fences: each command buffer writes its sequence id to a status register, so the CPU knows which buffers are finished. Own diagram after [[3](#ref-giesen), Part 2].
 
 - Next step: vertex processing (Part 3). Compute shaders branch off already here (Part 13) [[3](#ref-giesen), Part 2].
 
@@ -733,6 +753,86 @@ Source: <https://fgiesen.wordpress.com/2011/07/02/a-trip-through-the-graphics-pi
 
 - Bandwidth and latency of my setup (GTX 1660 Ti Mobile, PCIe generation and lanes on the laptop): look up specifications and measure a readback of N bytes.
 - Does OpenGL on NVIDIA implement `glClientWaitSync(…, 0)` polling without forcing a flush? Check with `GL_SYNC_FLUSH_COMMANDS_BIT`.
+
+##### Part 3: 3D Pipeline Overview, Vertex Processing
+
+Source: <https://fgiesen.wordpress.com/2011/07/03/a-trip-through-the-graphics-pipeline-2011-part-3/>
+
+**The pipeline stages ("alphabet soup")** [[3](#ref-giesen), Part 3]
+
+**Table 3.** Pipeline stages with their D3D10/11 names. Adapted from [[3](#ref-giesen), Part 3].
+
+| Stage | Name | One-sentence job |
+|---|---|---|
+| IA | Input Assembler | reads index and vertex data |
+| VS | Vertex Shader | gets input vertex data, writes processed vertex data |
+| PA | Primitive Assembly | reads the vertices that make up a primitive and passes them on |
+| HS | Hull Shader | takes patch primitives, writes control points and data that drives tessellation |
+| TS | Tessellator | creates vertices and connectivity for tessellated lines or triangles |
+| DS | Domain Shader | turns control points, HS data and tessellated positions back into vertices |
+| GS | Geometry Shader | takes primitives (optionally with adjacency), outputs different primitives |
+| SO | Stream-Out | writes GS output (transformed primitives) to a buffer in memory |
+| RS | Rasterizer | rasterises primitives |
+| PS | Pixel Shader | gets interpolated vertex data, outputs pixel colours; can also write to UAVs |
+| OM | Output Merger | blends shaded pixels and writes them to the back buffer |
+| CS | Compute Shader | its own pipeline; input only constant buffers and thread ID; writes buffers/UAVs |
+
+- IA, PA, RS and OM only rearrange or reorder data, so Giesen calls them "glue". The data paths covered by the series: VS → PS ("Ye Olde Programmable Pipeline", the only one in D3D9 and still the most important), VS → GS → PS (D3D10), the tessellation paths VS → HS → TS → DS → (GS) → PS (D3D11), the stream-out paths … → SO, and CS (D3D11) [[3](#ref-giesen), Part 3].
+
+![Pipeline stages](figures/g3-stages.svg)
+
+*Figure 29.* The D3D10/11 pipeline stages and data paths. Own diagram after [[3](#ref-giesen), Part 3].
+
+**Input Assembler**
+
+- First the IA loads indices from the index buffer (for a non-indexed draw it uses 0, 1, 2, … instead), through a small data cache that exploits locality [[3](#ref-giesen), Part 3].
+- All resource accesses in D3D10+ are *bounds-checked*: out-of-range reads (e.g. 6 indices from a 5-index buffer, or no index buffer at all) return zero. Useless but well-defined; undefined behaviour takes more work [[3](#ref-giesen), Part 3].
+- With the index, the IA can read per-vertex and per-instance data (the instance ID is just another counter) and unpack it into the float format the shader cores expect. But the read is delayed: first the hardware checks a cache of already *shaded* vertices, because in a regular closed mesh each vertex is used by about 6 triangles [[3](#ref-giesen), Part 3].
+
+**Vertex caching and shading** (partly Giesen's educated guesswork, by his own words)
+
+- Up to the shader model 3.0 generation, vertex and pixel shaders ran on separate units, and the vertex cache was a simple FIFO of one or two dozen shaded vertices, tagged by vertex index [[3](#ref-giesen), Part 3].
+- Unified shaders are a compromise in favour of pixels (about 1 million vertices per frame then, versus at least 2.3 million pixels just to fill 1920×1200 once). A unified unit is built for throughput, not latency, and wants batches of 16–64 vertices [[3](#ref-giesen), Part 3].
+- Batching does not work with a FIFO: when a batch of 32 shaded vertices is appended, 32 old ones fall out, although triangles of the current batch may have counted on them as hits. So the oldest entries cannot count as hits, the FIFO must be much larger (64+), every lookup compares against all tags (fully associative, power-hungry), waiting for results wastes hundreds of cycles, and one serial FIFO in front of many parallel cores becomes the bottleneck (Amdahl's law) [[3](#ref-giesen), Part 3].
+- The replacement: a per-batch cache. Space for 32 vertices and 32 tags, starting empty. For each primitive, look up its indices: a hit is free, a miss gets a slot in the current batch. When the next primitive does not fit, the batch is dispatched for shading, its tag array saved, and the next batch starts from an empty cache. Batches are fully independent, so each can go to a different shader unit; primitive assembly later uses the saved tags and the original indices [[3](#ref-giesen), Part 3].
+- Shaded results go either into specialised vertex buffers (older designs, e.g. room for 16 float4 attributes per vertex) or, increasingly, into general cache/scratchpad memory that other shader stages can also use [[3](#ref-giesen), Part 3].
+
+![Vertex shading dataflow](figures/g3-vertex-shading.svg)
+
+*Figure 30.* The vertex-shading dataflow: indices go to the vertex block cache, full batches to VS dispatch, which picks a free shader unit; the units fetch vertex/instance data through the cache and write shaded vertices to the PA buffer. Redrawn after the original sketch by Giesen [[3](#ref-giesen), Part 3] (CC0): <http://www.farbrausch.de/~fg/gpu/vertex_shade.jpg>.
+
+![Vertex batching](figures/g3-vertex-batching.svg)
+
+*Figure 31.* The per-batch cache on a small mesh (batches of up to 7 vertices for illustration): 19 vertex-shader runs for 12 vertices instead of 36 without a cache; vertices on batch boundaries are shaded again. Own diagram after [[3](#ref-giesen), Part 3].
+
+**Shader unit internals**
+
+- Roughly what disassembled shader bytecode suggests: processors that are very good at running that kind of code. Well documented in AMD/NVIDIA conference talks and the CUDA/Stream SDK documentation [[3](#ref-giesen), Part 3].
+- Summary: a fast ALU built mostly around an FMAC (fused multiply-accumulate) unit; hardware support for at least reciprocal, reciprocal square root, log2, exp2, sin and cos; optimised for throughput and density, not latency; many threads to hide latency; few registers per thread; very good at straight-line code, bad at (incoherent) branches [[3](#ref-giesen), Part 3].
+- AMD used to keep the 4-wide SIMD of HLSL/GLSL bytecode, NVIDIA turned it into scalar instructions [[3](#ref-giesen), Part 3].
+- Shader stages differ surprisingly little: arithmetic and logic instructions are the same in all stages; only some constructs are stage-specific (e.g. derivatives and interpolated attributes in pixel shaders), and the main difference is what data goes in and out [[3](#ref-giesen), Part 3].
+- Texture sampling is big enough for its own part (Part 4). Buffer sizing and scratch-memory management matter a lot for performance but are hardware-specific, so they are left out [[3](#ref-giesen), Part 3].
+
+**From the comments**
+
+- Won Chun / Giesen: the FIFO also limited primitive assembly to one unit (one FIFO), at about one triangle per clock; per-chunk processing scales much better. Explicit "back-reference" index schemes would be more efficient, but every GPU must keep running ordinary indexed primitives fast [[3](#ref-giesen), Part 3].
+- Giesen: wider batches (32, 48, 64) give better hit rates but need more output buffering, so fewer batches run in parallel and latency is hidden less well. D3D11 patches with 32 control points require batches of at least 32 vertices. Triangle strips come almost for free, because primitive assembly buffers the last 3 vertices anyway [[3](#ref-giesen), Part 3].
+- Ignacio: confirms the block-based vertex cache for NVIDIA hardware (Mark Kilgard, "Modern OpenGL Usage: Using Vertex Buffer Objects Well"); for the same size, a FIFO gives better hit rates [[3](#ref-giesen), Part 3].
+- TomF: every current architecture compiles shader bytecode into scalar code; `add r0.xyz, r1, r2` becomes three instructions. So use correct write masks, do not compute unneeded components ("nothing is free any more"), and count instructions times the number of components written [[3](#ref-giesen), Part 3].
+
+**Relevance to the thesis** (own notes)
+
+- *Meshlets* (Nanite [[9](#ref-karis)], mesh shaders, `GL_NV_mesh_shader` from the seminar slides) are this per-batch idea done offline: the mesh is pre-split into small clusters (e.g. 64 vertices, 124 triangles) with local index lists, so each cluster is a ready batch for one work group and can also be culled as a whole in a compute shader.
+- Instancing and indirect draws go through the same IA: the per-instance data and instance counter are read here. In the GPU-driven variant only the draw parameters come from a GPU buffer; vertex fetch and caching work as usual.
+- Bounds checking helps debugging: a wrong index count written by the culling compute shader gives degenerate triangles (zeros), not a crash. Missing objects → check the indirect buffer first.
+- Vertex-cache efficiency depends on index order, so all compared variants must use the same (optimised) meshes, e.g. processed once with a vertex-cache optimiser such as meshoptimizer.
+- Compute shaders run on the same ALUs as vertex and pixel shaders (same instructions, different inputs/outputs), so GPU culling and GPU physics compete with rendering for the same SMs: GPU time should be measured per pass.
+- TomF's comment applies to my compute shaders too: scalar hardware means every computed component costs; use vec3/vec4 only where needed and structure-of-arrays layouts.
+
+**Open questions**
+
+- Is the vertex batch size on Turing tied to the warp size (32)? What does Nsight report as vertex-shader invocations per draw for an optimised vs unoptimised mesh?
+- How do meshlets interact with the OpenGL multi-draw indirect path (without mesh shaders): one draw per meshlet, or compute-generated index buffers?
 
 ### 4.4 Real-Time Rendering, 4th Edition [[4](#ref-rtr4)]
 
@@ -773,10 +873,11 @@ Source: <https://fgiesen.wordpress.com/2011/07/02/a-trip-through-the-graphics-pi
 17. <a id="ref-kirk"></a>Kirk, D.B., Hwu, W.W.: Programming Massively Parallel Processors, 3rd edn. Morgan Kaufmann (2017). ISBN 978-0-12-811986-0
 18. <a id="ref-sanders"></a>Sanders, J., Kandrot, E.: CUDA by Example. Addison-Wesley (2010). ISBN 978-0-13-138768-3
 
-### Supplementary (Giesen blog posts)
+### Supplementary sources
 
 19. <a id="ref-giesen-swizzle"></a>Giesen, F.: Texture tiling and swizzling. The ryg blog (2011). [https://fgiesen.wordpress.com/2011/01/17/texture-tiling-and-swizzling/](https://fgiesen.wordpress.com/2011/01/17/texture-tiling-and-swizzling/)
 20. <a id="ref-giesen-ring"></a>Giesen, F.: Ring buffers and queues. The ryg blog (2010). [https://fgiesen.wordpress.com/2010/12/14/ring-buffers-and-queues/](https://fgiesen.wordpress.com/2010/12/14/ring-buffers-and-queues/)
+21. <a id="ref-wiki-dram"></a>Wikipedia: Dynamic random-access memory, section "Operation principle". [https://en.wikipedia.org/wiki/Dynamic_random-access_memory#Operation_principle](https://en.wikipedia.org/wiki/Dynamic_random-access_memory#Operation_principle) (CC BY-SA 4.0)
 
 ---
 

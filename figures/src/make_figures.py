@@ -664,5 +664,212 @@ def fig_g2_fence():
     s.text(360,286,'"Wait until register M = N" lets the GPU (or the CPU, by writing the register) hold back later commands.',10,fill=MUTED,italic=True)
     s.save('g2-fences.svg')
 
-for f in [fig_memory,fig_cmdbuf,fig_pipeline,fig_gpu_org,fig_divergence,fig_latency,fig_drawcalls,fig_frames,fig_flush,fig_quads,fig_sorting,fig_batch_inst,fig_batch_cull,fig_vignette,fig_problem_map,fig_lot_hierarchy,fig_lot_journey,fig_lot_sync,fig_g_stack,fig_g_ring,fig_g_swizzle,fig_g_ringmodels,fig_g2_memory,fig_g2_cp,fig_g2_fence]: f()
+def fig_g2_dram():
+    s=S(720,330)
+    s.text(360,28,'DRAM: whole rows are opened at once',14,weight='bold',fill=NAVY)
+    R,C=4,8; c=22
+    def array(ox,oy,title,reads):
+        s.text(ox+C*c/2,oy-12,title,11,weight='bold',fill=TEXT)
+        rows={r for r,_ in reads}
+        for r in range(R):
+            for k in range(C):
+                hit=(r,k) in reads
+                s.rect(ox+k*c,oy+r*c,c,c,LGREEN if hit else (LNAVY if r in rows else WHITE),GREEN if hit else RULE,sw=0.5)
+        s.rect(ox,oy+R*c+6,C*c,16,LNAVY,SOFT); s.text(ox+C*c/2,oy+R*c+18,'row buffer (sense amplifiers)',8.5,fill=NAVY)
+        # timeline
+        ty=oy+R*c+40; x=ox; cur=None
+        for r,k in reads:
+            if r!=cur:
+                if cur is not None: s.rect(x,ty,10,16,GREY,MUTED); s.text(x+5,ty+12,'P',7,fill=MUTED); x+=11
+                s.rect(x,ty,20,16,LORANGE,ORANGE); s.text(x+10,ty+12,'A',8,fill=ORANGE); x+=21; cur=r
+            s.rect(x,ty,7,16,LGREEN,GREEN); x+=8
+        acts=len({r for r,_ in reads}) if len(set(r for r,_ in reads))>1 else 1
+        n_act=sum(1 for i,(r,k) in enumerate(reads) if i==0 or reads[i-1][0]!=r)
+        s.text(ox,ty+34,f'8 reads: {n_act} row activation'+('s' if n_act>1 else ''),10,'start',fill=NAVY)
+    array(60,70,'(a) 8 reads in one row',[(1,k) for k in range(8)])
+    array(400,70,'(b) 8 reads scattered over rows',[(0,1),(2,6),(1,3),(3,0),(0,7),(2,2),(3,5),(1,6)])
+    legend(s,120,318,[(LORANGE,ORANGE,'A: activate (open) row, slow'),(LGREEN,GREEN,'column read (fast)'),(GREY,MUTED,'P: close row')])
+    s.save('g2-dram-rows.svg')
+
+def fig_g3_stages():
+    s=S(720,300)
+    s.text(360,28,'D3D10/11 pipeline stages and data paths',14,weight='bold',fill=NAVY)
+    FX=(LNAVY,SOFT); PG=(LGREEN,GREEN)
+    st=[('IA','input assembler',FX,None),('VS','vertex shader',PG,None),('HS','hull shader',PG,'4 3'),('TS','tessellator',FX,'4 3'),('DS','domain shader',PG,'4 3'),('GS','geometry shader',PG,'4 3'),('RS','rasterizer',FX,None),('PS','pixel shader',PG,None),('OM','output merger',FX,None)]
+    w=68; g=8; x0=24; y=74
+    for i,(a,n,(f,stc),d) in enumerate(st):
+        x=x0+i*(w+g)
+        s.rect(x,y,w,44,f,stc,dash=d); s.text(x+w/2,y+20,a,13,weight='bold',fill=NAVY); s.text(x+w/2,y+35,n,7.5,fill=MUTED)
+        if i<len(st)-1: s.line(x+w+1,y+22,x+w+g-1,y+22,arrow=True)
+    gx=x0+5*(w+g)
+    s.line(gx+w/2,y+46,gx+w/2,y+74,arrow=True)
+    s.rect(gx,y+76,w,34,*FX,dash='4 3'); s.text(gx+w/2,y+92,'SO',12,weight='bold',fill=NAVY); s.text(gx+w/2,y+104,'stream-out',7.5,fill=MUTED)
+    s.text(gx+w+8,y+97,'→ buffer in memory',9,'start',fill=MUTED)
+    s.text(x0+2*(w+g)-4,y-10,'PA (primitive assembly) sits between these stages as glue',9,'start',fill=MUTED,italic=True)
+    s.rect(x0,y+76,w*2+g,34,*PG); s.text(x0+w+g/2,y+92,'CS',12,weight='bold',fill=NAVY); s.text(x0+w+g/2,y+104,'compute shader: own pipeline',7.5,fill=MUTED)
+    paths=['VS → PS: the classic programmable pipeline (D3D9), still the main path',
+           'VS → GS → PS: geometry shading (D3D10)',
+           'VS → HS → TS → DS → (GS) → PS: tessellation (D3D11)',
+           '… → SO: stream-out to memory, with or without GS / tessellation',
+           'CS: compute (D3D11), constant buffers + thread ID in, buffers/UAVs out']
+    for i,t in enumerate(paths): s.text(x0,y+140+i*16,t,10,'start',fill=NAVY)
+    legend(s,430,y+142,[(LGREEN,GREEN,'programmable')]); legend(s,430,y+162,[(LNAVY,SOFT,'fixed function')]); legend(s,430,y+182,[(WHITE,MUTED,'dashed = optional')])
+    s.save('g3-stages.svg')
+
+def fig_g3_batching():
+    W,H=4,3
+    vid=lambda x,y:y*W+x
+    tris=[]
+    for y in range(H-1):
+        for x in range(W-1):
+            a,b,c,d=vid(x,y),vid(x+1,y),vid(x,y+1),vid(x+1,y+1)
+            tris+= [(a,b,c),(b,d,c)]
+    B=7
+    batches=[]; cur=[]
+    for t in tris:
+        new=[v for v in dict.fromkeys(t) if v not in cur]
+        if len(cur)+len(new)>B:
+            batches.append(cur); cur=[]; new=list(dict.fromkeys(t))
+        cur+=new; cur_tris=None
+    batches.append(cur)
+    # triangle -> batch
+    tb=[]; bi=0; cur=[]
+    for t in tris:
+        new=[v for v in dict.fromkeys(t) if v not in cur]
+        if len(cur)+len(new)>B: bi+=1; cur=[]; new=list(dict.fromkeys(t))
+        cur+=new; tb.append(bi)
+    s=S(720,330)
+    s.text(360,28,'Vertex shading in independent batches',14,weight='bold',fill=NAVY)
+    cols=[(LGREEN,GREEN),(LORANGE,ORANGE),(LNAVY,SOFT)]
+    ox,oy,c=50,80,80
+    P=lambda v:(ox+(v%W)*c,oy+(v//W)*c)
+    for t,b in zip(tris,tb):
+        f,st=cols[b]; s.poly([P(v) for v in t],f,st,0.9)
+    seen=set(); dup=set()
+    for b in batches:
+        for v in b:
+            if v in seen: dup.add(v)
+        seen|=set(b)
+    for v in range(W*H):
+        x,y=P(v)
+        s.raw(f'<circle cx="{x}" cy="{y}" r="9" fill="#ffffff" stroke="{ORANGE if v in dup else NAVY}" stroke-width="{1.6 if v in dup else 0.8}"/>')
+        s.text(x,y+3.5,str(v),9,fill=NAVY)
+    s.text(ox+(W-1)*c/2,oy-22,'mesh: 12 triangles, 12 vertices (index buffer order)',10,fill=MUTED)
+    bx=360; by=70
+    s.text(bx,by,f'batches of up to {B} vertices, cache restarts empty each time',11,'start',weight='bold',fill=NAVY)
+    seen2=set()
+    for i,b in enumerate(batches):
+        y=by+20+i*62; f,st=cols[i]; prev=set(seen2); seen2|=set(b)
+        s.text(bx,y+18,f'batch {i+1}',10,'start',fill=st)
+        for k in range(B):
+            x=bx+56+k*36
+            if k<len(b):
+                v=b[k]; s.rect(x,y,32,28,f,st); s.text(x+16,y+18,str(v),10,fill=ORANGE if v in prev else NAVY,weight='bold' if v in prev else 'normal')
+            else: s.rect(x,y,32,28,WHITE,RULE,dash='3 3')
+        s.text(bx+56,y+42,f'{sum(1 for x in tb if x==i)} triangles',9,'start',fill=MUTED)
+    shaded=sum(len(b) for b in batches)
+    s.lines(bx,by+20+len(batches)*62+10,[f'{shaded} vertex shader runs for {W*H} vertices ({shaded/(W*H):.2f}× each);',f'bold orange = shaded again (already in an earlier batch); no cache: {3*len(tris)} runs'],10,anchor='start',fill=NAVY)
+    s.save('g3-vertex-batching.svg')
+
+# ---------- Giesen's sketches, redrawn ----------
+def fig_gz_memory():
+    s=S(720,440)
+    s.text(360,28,'GPU memory path',14,weight='bold',fill=NAVY)
+    F=(LNAVY,SOFT); M=(GREY,MUTED)
+    for i in range(4):
+        x=60+i*110; s.rect(x,52,90,32,*M); s.text(x+45,72,'GDDR',11,fill=NAVY)
+    for j in range(2):
+        x=60+j*220; s.rect(x,112,200,34,*F); s.text(x+100,133,'memory controller',11,fill=NAVY)
+        for k in range(2):
+            gx=60+(2*j+k)*110+45; s.line(gx-4,110,gx-4,88,stroke=SOFT,arrow=True); s.line(gx+4,88,gx+4,110,stroke=SOFT,arrow=True)
+        s.line(x+100,176,x+100,148,stroke=NAVY,sw=2.2,arrow=True)
+    s.rect(60,178,420,34,*F); s.text(270,199,'memory hub',11,fill=NAVY)
+    s.line(270,250,270,214,stroke=NAVY,sw=2.2,arrow=True)
+    s.rect(140,252,260,60,*F); s.text(270,278,'MMU',13,weight='bold',fill=NAVY); s.text(270,296,'(or just a multiplexer)',9,fill=MUTED)
+    for i,(t,inn) in enumerate([('address',True),('store data',True),('control',True),('load data',False)]):
+        y=262+i*13
+        if inn: s.line(470,y,404,y,stroke=SOFT,arrow=True)
+        else: s.line(402,y,470,y,stroke=SOFT,arrow=True)
+        s.text(476,y+3,t,9,'start',fill=MUTED)
+    s.text(545,290,'… rest of the GPU',10,'start',fill=NAVY,italic=True)
+    s.line(270,314,270,348,stroke=NAVY,sw=2.2,arrow=True); s.line(270,348,270,314,stroke=NAVY,sw=2.2,arrow=True)
+    s.rect(60,350,420,34,*M); s.text(270,371,'PCIe host controller',11,fill=NAVY)
+    for k in range(16):
+        x=80+k*24; s.line(x,384,x,404,stroke=MUTED,sw=0.8)
+    s.text(270,420,'16 lanes to the host (CPU, system memory)',9,fill=MUTED)
+    s.lines(520,130,['massive bandwidth,','long latency,','high power draw'],10,anchor='start',fill=GREEN)
+    s.lines(520,372,['not-so-massive bandwidth,','even longer latency!'],10,anchor='start',fill=ORANGE)
+    s.save('g2-gpu-memory.svg')
+
+def fig_gz_cp():
+    s=S(720,500)
+    s.text(360,28,'Command processor, detailed',14,weight='bold',fill=NAVY)
+    F=(LNAVY,SOFT); G=(LGREEN,GREEN)
+    s.text(30,58,'to memory',9,'start',fill=MUTED,italic=True)
+    s.line(60,90,30,90,arrow=True); s.line(30,96,58,96,arrow=True)
+    s.rect(62,74,120,40,*F); s.lines(122,94,['command buffer','prefetcher'],10,fill=NAVY)
+    s.line(184,94,206,94,arrow=True)
+    s.rect(208,70,170,48,*F); s.text(293,86,'long FIFO',10,fill=NAVY)
+    for k in range(8): s.rect(218+k*19,94,14,12,WHITE,SOFT,sw=0.6)
+    s.text(293,128,'(command buffer bytes)',8.5,fill=MUTED)
+    s.line(380,94,418,94,arrow=True)
+    s.rect(420,74,170,40,*F); s.lines(505,94,['command processing:','decode + dispatch'],10,fill=NAVY)
+    s.rect(420,40,110,24,GREY,MUTED); s.text(475,56,'2D blits etc.',9,fill=NAVY); s.line(475,66,475,72,stroke=SOFT)
+    s.rect(600,40,100,24,*F); s.text(650,56,'3D pipe front end',9,fill=NAVY); s.path('M592,84 C610,84 640,76 650,66',stroke=SOFT,arrow=True)
+    s.rect(600,96,100,24,*G); s.text(650,112,'compute pipe',9,fill=GREEN); s.line(592,104,598,106,stroke=SOFT,arrow=True)
+    s.line(20,150,700,150,stroke=RULE,dash='6 4')
+    s.text(30,174,'CP internals',11,'start',weight='bold',fill=NAVY)
+    s.rect(30,182,450,300,PANEL,NAVY,sw=0.8)
+    s.rect(44,196,130,120,WHITE,SOFT); s.text(109,212,'public registers',9.5,fill=NAVY); s.text(109,225,'(sync etc.)',8.5,fill=MUTED)
+    for r in range(3):
+        for c in range(4): s.rect(56+c*27,234+r*22,20,16,LNAVY,SOFT,sw=0.6)
+    s.line(42,250,20,250,stroke=SOFT,arrow=True); s.line(20,258,42,258,stroke=SOFT,arrow=True); s.text(14,240,'PCIe',8.5,'start',fill=MUTED)
+    s.rect(220,200,120,44,*F); s.lines(280,222,['sync / wait','execution'],10,fill=NAVY)
+    s.line(176,236,218,226,stroke=SOFT,arrow=True); s.line(218,232,176,242,stroke=SOFT,arrow=True)
+    s.rect(220,282,100,30,*F); s.text(270,301,'jumps / calls',10,fill=NAVY)
+    s.rect(360,200,100,44,*F); s.lines(410,222,['3D','dispatch'],10,fill=NAVY)
+    s.rect(360,380,100,44,*G); s.lines(410,402,['CS','dispatch'],10,fill=GREEN)
+    s.rect(44,400,120,44,*F); s.lines(104,422,['command','decode'],10,fill=NAVY)
+    s.rect(230,400,90,40,*F); s.text(275,424,'execute',10,fill=NAVY)
+    s.line(20,422,42,422,arrow=True); s.text(14,412,'from FIFO',8.5,'start',fill=MUTED)
+    s.line(166,422,228,420,arrow=True)
+    s.line(270,398,270,314,arrow=True); s.line(285,398,280,246,arrow=True)
+    s.path('M300,398 C320,330 360,280 400,246',arrow=True); s.line(322,415,358,404,arrow=True)
+    s.path('M220,300 C120,320 60,360 30,372',stroke=ORANGE,arrow=True,dash='4 3'); s.text(120,340,'new command-buffer pointer → FIFO',8.5,fill=ORANGE,italic=True)
+    s.rect(540,190,150,50,*F); s.text(615,219,'3D pipe',11,fill=NAVY)
+    s.rect(520,330,180,80,*G); s.lines(610,370,['compute pipe','(same shader units, but no','vertex/raster front end)'],9.5,fill=GREEN)
+    s.path('M462,214 C500,214 510,210 538,210',arrow=True); s.text(500,206,'commands',8.5,fill=MUTED,italic=True)
+    s.path('M462,404 C490,404 500,390 518,384',arrow=True)
+    s.path('M560,190 C520,160 360,160 300,198',stroke=GREEN,dash='4 3',arrow=True)
+    s.path('M520,350 C440,320 380,280 342,238',stroke=GREEN,dash='4 3',arrow=True)
+    s.text(478,300,'completion events',9,fill=GREEN,italic=True)
+    s.save('g2-command-processor-detail.svg')
+
+def fig_gz_vs():
+    s=S(720,330)
+    s.text(360,28,'Vertex processing (VS → PS path)',14,weight='bold',fill=NAVY)
+    F=(LNAVY,SOFT); G=(LGREEN,GREEN)
+    s.rect(80,60,120,50,*F); s.text(140,90,'cache',12,fill=NAVY)
+    s.line(78,85,30,85,arrow=True); s.lines(30,104,['to memory','hub'],8.5,anchor='start',fill=MUTED)
+    s.rect(380,50,170,70,*G); s.text(465,90,'shader units',12,fill=GREEN)
+    s.line(378,68,202,72,arrow=True); s.text(290,62,'request vertex / instance data',9,fill=MUTED)
+    s.line(202,96,378,100,arrow=True); s.text(290,112,'vertex / instance data',9,fill=MUTED)
+    s.rect(590,46,110,80,*F); s.text(645,64,'PA buffer',10,fill=NAVY)
+    for k in range(5): s.rect(598+k*19,78,14,14,LGREEN,GREEN,sw=0.6)
+    s.line(552,85,588,85,arrow=True); s.lines(570,64,['shaded','vertex data'],8.5,fill=MUTED)
+    s.line(645,190,645,128,arrow=True); s.lines(645,210,['primitive assembly','reads from here','(details later)'],9,fill=NAVY)
+    s.line(140,112,140,168,arrow=True); s.text(148,142,'indices (start here!)',9,'start',fill=ORANGE)
+    s.rect(40,170,230,120,*F)
+    s.text(155,190,'vertex block cache',10,fill=NAVY); s.text(155,204,'index look-up',9,fill=MUTED)
+    for k in range(8): s.rect(56+k*25,224,20,20,LGREEN if k<3 else WHITE,GREEN if k<3 else SOFT,sw=0.7)
+    s.text(155,270,'current partial batch',9,fill=MUTED)
+    s.line(272,230,368,230,arrow=True); s.lines(320,212,['full vertex','shade batch'],9,fill=NAVY)
+    s.rect(370,170,190,120,*F); s.text(465,190,'VS dispatch',10,fill=NAVY)
+    for r in range(2):
+        for k in range(8): s.rect(384+k*20,204+r*24,16,16,LGREEN,GREEN,sw=0.6)
+    s.text(465,268,'queue of full batches',9,fill=MUTED)
+    s.line(465,168,465,122,arrow=True); s.text(473,150,'picks a free shader unit',9,'start',fill=MUTED)
+    s.save('g3-vertex-shading.svg')
+
+for f in [fig_memory,fig_cmdbuf,fig_pipeline,fig_gpu_org,fig_divergence,fig_latency,fig_drawcalls,fig_frames,fig_flush,fig_quads,fig_sorting,fig_batch_inst,fig_batch_cull,fig_vignette,fig_problem_map,fig_lot_hierarchy,fig_lot_journey,fig_lot_sync,fig_g_stack,fig_g_ring,fig_g_swizzle,fig_g_ringmodels,fig_g2_memory,fig_g2_cp,fig_g2_fence,fig_g2_dram,fig_g3_stages,fig_g3_batching,fig_gz_memory,fig_gz_cp,fig_gz_vs]: f()
 print(sorted(os.listdir(OUT)))
