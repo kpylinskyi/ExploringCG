@@ -62,10 +62,12 @@ Working draft (notes and citations), November 2026
 - **Instancing:** drawing many copies of one mesh with a single draw call, using per-instance data (e.g. a transformation matrix) to place each copy (see more: [Book IV](#414-book-iv-solutions))
 - **Indirect draw:** **[To be completed]**; draw parameters are read from a GPU buffer instead of passed by the CPU, so they can be generated on the GPU, e.g. by a compute shader (see more: [Book III](#413-book-iii-problems), [Book IV](#414-book-iv-solutions))
 - **Culling (frustum / backface / occlusion):** [To be completed] (see more: )
+- **Mipmap / LOD selection (texture):** pre-shrunk copies of a texture; the sampler picks the level from screen-space derivatives so that one pixel covers about one texel (see more: [Giesen, Part 4](#part-4-texture-samplers))
 - **LOD:** [To be completed] (see more: )
 - **Overdraw:** shading the same pixel several times; wasteful e.g. for alpha-blended polygons with large fully transparent areas; reduced by fitting the mesh to the visible part (see more: [Book III](#413-book-iii-problems), [Book IV](#414-book-iv-solutions))
 - **Sorting (by render state):** ordering draw calls so that meshes with the same render state are drawn together, minimising state changes (see more: [Book IV](#414-book-iv-solutions))
 - **Ring buffer:** bounded FIFO with a read and a write position (single producer, single consumer); used for the GPU main command buffer; positions as array indices or as a "virtual stream" counter (see more: [Ring buffers](#supplementary-to-part-1-ring-buffers-and-queues-20))
+- **Texture sampler:** separate fixed-function unit that turns a texture request (coordinates, gradients or LOD) into a filtered value: mip selection, address calculation, a small L1 cache that stores decompressed texels, and bilinear/trilinear/anisotropic filtering (see more: [Giesen, Part 4](#part-4-texture-samplers))
 - **Tiling / swizzling:** non-linear memory layouts for textures (tiles, Morton/Z-order) that keep 2D neighbours in the same cache line; hardware-specific, so the driver converts uploads (see more: [Swizzling](#supplementary-to-part-1-texture-tiling-and-swizzling-19))
 - **Post-transform vertex cache:** reuse of already shaded vertices that several triangles share (each vertex is used by about 6 triangles in a closed mesh); on unified-shader GPUs a per-batch cache of 16–64 vertices rather than a FIFO (see more: [Giesen, Part 3](#part-3-3d-pipeline-overview-vertex-processing))
 - **Readback / sync point:** copying GPU results back to the CPU; asynchronous with fences, or synchronous at a sync point; a sync point makes the CPU wait until the GPU has finished all work, so the GPU drains, idles and must ramp up again (see more: [Life of a triangle](#42-life-of-a-triangle-nvidias-logical-pipeline-2))
@@ -540,7 +542,7 @@ Source: <https://fgiesen.wordpress.com/2011/07/09/a-trip-through-the-graphics-pi
 | 1 | Introduction; the software stack | ✅ | driver overhead, command buffers (topic 1) |
 | 2 | GPU memory architecture and the command processor | ✅ | command processor, CPU–GPU sync (topics 1, 2) |
 | 3 | 3D pipeline overview, vertex processing | ✅ | vertex fetch, vertex shading |
-| 4 | Texture samplers | ⬜ | background |
+| 4 | Texture samplers | ✅ | background |
 | 5 | Primitive assembly, clip/cull, projection, viewport transform | ⬜ | hardware culling vs object culling |
 | 6 | (Triangle) rasterisation and setup | ⬜ | small/thin triangles |
 | 7 | Z/stencil processing, 3 different ways | ⬜ | early-Z, Hi-Z (topic 1, occlusion culling) |
@@ -833,6 +835,94 @@ Source: <https://fgiesen.wordpress.com/2011/07/03/a-trip-through-the-graphics-pi
 
 - Is the vertex batch size on Turing tied to the warp size (32)? What does Nsight report as vertex-shader invocations per draw for an optimised vs unoptimised mesh?
 - How do meshlets interact with the OpenGL multi-draw indirect path (without mesh shaders): one draw per meshlet, or compute-generated index buffers?
+
+##### Part 4: Texture Samplers
+
+Source: <https://fgiesen.wordpress.com/2011/07/04/a-trip-through-the-graphics-pipeline-2011-part-4/>
+
+- Shader units are mostly vector processors, but they have one resource no other vector architecture has: *texture samplers*, separate units some distance away on the chip [[3](#ref-giesen), Part 4].
+
+**Texture state**
+
+- In D3D11 the state that drives texturing has three parts [[3](#ref-giesen), Part 4]:
+  - *sampler state*: filter mode, addressing mode, maximum anisotropy;
+  - *texture resource*: pointer to the raw bits in memory, plus array/multisample type and physical layout (but not yet how the bits are interpreted);
+  - *shader resource view (SRV)*: how the sampler interprets the bits, e.g. the same "8 bits per channel, typeless" resource read once as `UNORM8_SRGB` and once as `UINT8`.
+- The SRV exists for API efficiency: all format checks happen once, when the SRV is created [[3](#ref-giesen), Part 4].
+- In hardware it is just a bag of state managed with one of the methods from Part 2 (Table 2). "As PC programmer, don't assume the HW adheres to any particular model": texture switches may be free or may not be. Do the obvious things (sort by material) and do not optimise for a guessed hardware model, which changes between generations [[3](#ref-giesen), Part 4].
+
+**Anatomy of a texture request**
+
+- A 2D sample with anisotropic filtering needs the coordinates u, v plus the four screen-space derivatives ∂u/∂x, ∂v/∂x, ∂u/∂y, ∂v/∂y: 6 floats (`SampleGrad`). The gradients choose the mip level and the size and shape of the anisotropic kernel [[3](#ref-giesen), Part 4].
+- `SampleLevel` (GLSL `textureLod`) passes an explicit LOD instead of gradients, but then anisotropic filtering is impossible; trilinear at best [[3](#ref-giesen), Part 4].
+- Pixel shaders need to send only u, v: since pixels are shaded in 2×2 quads, the sampler derives the gradients from neighbouring pixels (the same trick behind derivative instructions). All other stages must pass gradients explicitly if they want anisotropic filtering [[3](#ref-giesen), Part 4].
+- Worst case in D3D11: `SampleGrad` on a cube-map array, 3 coordinates + array index + 6 gradients = 10 values, 40 bytes per sample [[3](#ref-giesen), Part 4].
+- Rough (deliberately low) estimate: 1280×720 ≈ 0.92 M pixels × (3 samples × 2 overdraw + 6 post-processing) ≈ 11 M samples per frame, ≈ 330 M/s at 30 fps; at ~10 bytes each that is ≈ 3.3 GB/s just for request payloads. Texture request bandwidth is a real architectural issue [[3](#ref-giesen), Part 4].
+
+**Requests come in batches**
+
+- Shader units send requests for a whole batch (16 here, 16–64 in general), plus command fields and state identifiers. The sampler pipeline is very long, so the shader unit switches to another batch meanwhile ("say it with me: throughput") [[3](#ref-giesen), Part 4].
+
+**Processing a request** (bilinear case) [[3](#ref-giesen), Part 4]
+
+1. For `Sample`/`SampleBias`: compute the gradients.
+2. Without an explicit mip level: compute it from the gradients, plus LOD bias.
+3. Apply the address modes (wrap, clamp, mirror …) to get normalised [0, 1] coordinates.
+4. For cube maps: pick the face from the signs and magnitudes of (u, v, w), project onto the cube and map to [0, 1].
+5. Convert to fixed-point texel coordinates; the fractional bits are the bilinear weights.
+6. Compute the memory address from the integer coordinates and array index.
+
+- Simplified: texture borders and cube-map edges and corners are left out. "If you were to actually write out the code for everything that needs to happen here, you'd be positively horrified" [[3](#ref-giesen), Part 4].
+
+**Texture cache**
+
+- Two levels. L2 is an ordinary cache. L1 is small (about 4–8 KB per sampler) and "smart" [[3](#ref-giesen), Part 4].
+- Why so small: mipmapping picks the level so that pixel:texel ≈ 1:1, so texture data streams through the cache. The rule of thumb is about 1.25 texels of memory traffic per bilinear sample, nearly independent of cache size until the whole texture fits (hundreds of KB to MB). Any cache is a huge win (4 → ~1.25 accesses per bilinear sample), but 16 KB instead of 4 KB gains little [[3](#ref-giesen), Part 4].
+- Since nearly every sample may go to memory (400–800 cycles), the sampler pipeline is long enough to cover a full memory read without stalling: data is passed from pipeline register to pipeline register for hundreds of cycles [[3](#ref-giesen), Part 4].
+- The "smarts": block-compressed formats (BC1–7, 4×4 pixel blocks) are decoded when a block is loaded into L1, not on every sample. One 128-bit BC3 block becomes 16 texels in L1, so decoding drops from up to 4 partial blocks per sample to about 1.25/16 ≈ 0.08 blocks. Format conversion is done on fill too, e.g. sRGB → 16-bit linear, so that filtering happens in linear space. Trade-off: decompressed texels are "fatter", so L1 may need to grow [[3](#ref-giesen), Part 4].
+
+**Filtering**
+
+- *Bilinear*: 4 texels from L1, blended with the fractional position: multiply-accumulate units, for 4 channels at once [[3](#ref-giesen), Part 4].
+- *Trilinear*: two bilinear samples (two mip levels) plus one more interpolation [[3](#ref-giesen), Part 4].
+- *Anisotropic*: extra work at mip selection. The gradients give the size *and shape* of the pixel footprint in texel space; if it is elongated, several sample positions are placed along it and the full bilinear/trilinear pipeline runs once per position. Placement and weights are each vendor's "closely guarded secret"; as long as there are no artefacts or slowdowns, programmers need not care. Apart from setup and looping it adds little computation [[3](#ref-giesen), Part 4].
+
+**Texture returns**
+
+- Up to 4 values (r, g, b, a) per sample; usually the shader uses all four. Returning 4 floats is a lot of bandwidth, so smaller return formats are used where possible (e.g. for 8-bit sRGB textures) [[3](#ref-giesen), Part 4].
+
+![Texture sampler pipeline](figures/g4-sampler-pipeline.svg)
+
+*Figure 32.* The texture sampler pipeline: gradient and mip calculation, address calculation, a long wait for memory, filtering and accumulation; caches on the side. Redrawn after the original sketch by Giesen [[3](#ref-giesen), Part 4] (CC0): <http://www.farbrausch.de/~fg/gpu/texture_sample.jpg>, including his own correction of the loop position.
+
+![Filtering modes](figures/g4-filtering.svg)
+
+*Figure 33.* Bilinear filtering blends 4 texels by the fractional position, trilinear blends two bilinear samples from adjacent mip levels, anisotropic runs several taps along an elongated footprint. Own diagram after [[3](#ref-giesen), Part 4].
+
+![Texel reuse](figures/g4-texel-reuse.svg)
+
+*Figure 34.* Why bilinear sampling costs about one new texel per pixel with mipmapping (a), and four without (b). Own diagram after [[3](#ref-giesen), Part 4] (comments).
+
+
+**Postscript and comments**
+
+- The bandwidth numbers are made up for illustration; the decompress-into-L1 behaviour is accurate for 2011 hardware to Giesen's knowledge. Low-power chips such as PowerVR use a non-block-based compression format and probably keep textures compressed in L1 [[3](#ref-giesen), Part 4].
+- Giesen on the 1.25: it is a coarse rule of thumb for *memory bandwidth* (texels read per pixel), not a cache-miss count. Intuition: with 1:1 mapping, a bilinear footprint shares 3 of its 4 texels with recently shaded neighbours, so about 1 new texel per pixel; edges, many textures and cache conflicts push it up. The bound is near 0 for a tiny texture that fits in the cache and 4 per sample in the worst case, which is easy to hit without mipmaps (or with a large negative LOD bias) [[3](#ref-giesen), Part 4].
+- Cache lines hold many texels (e.g. 16 RGBA8 texels per 64-byte line), so the number of misses depends on the cache architecture, but the bytes read per pixel do not; that is why bandwidth per pixel is the more useful measure [[3](#ref-giesen), Part 4].
+- Derivatives outside pixel shaders (reply to a reader): any shader can call `SampleGrad`. In compute post-processing, heightmap grids or tessellated quad patches there is a natural 2D parametrisation, so gradients (a Jacobian) can be computed and passed explicitly [[3](#ref-giesen), Part 4].
+- GPUs use several tiled layouts per texture type; NVIDIA reportedly once used plain Morton order for 3D textures (cf. [[19](#ref-giesen-swizzle)]) [[3](#ref-giesen), Part 4].
+
+**Relevance to the thesis** (own notes)
+
+- Hi-Z occlusion culling (topic 1) reads the depth pyramid from a compute shader. There are no 2×2 quads there, so no implicit derivatives: use `texelFetch` or `textureLod` with an explicit level. Filtering must be off (`GL_NEAREST`): a bilinear average of depths would make occluders look closer and wrongly cull visible objects. Use clamp addressing so samples at the screen edge do not wrap around.
+- Locality is everything for the texture cache, and the same holds for compute shaders reading buffers: neighbouring threads should read neighbouring data (spatially sorted objects, Morton-ordered particle cells).
+- The long sampler pipeline only pays off with enough independent work in flight: another argument for few large dispatches over many small ones.
+- "Don't optimise for a guessed hardware model" is also a methodological rule for the thesis: measure on the target GPU instead of assuming.
+
+**Open questions**
+
+- Does Hi-Z need a separate depth pyramid texture (`imageStore` into each mip level), or can the depth buffer's own mip chain be used?
+- What do texture/L1 hit rates look like in Nsight for the Hi-Z pass, and does the order in which objects are tested matter?
 
 ### 4.4 Real-Time Rendering, 4th Edition [[4](#ref-rtr4)]
 

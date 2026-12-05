@@ -871,5 +871,123 @@ def fig_gz_vs():
     s.line(465,168,465,122,arrow=True); s.text(473,150,'picks a free shader unit',9,'start',fill=MUTED)
     s.save('g3-vertex-shading.svg')
 
-for f in [fig_memory,fig_cmdbuf,fig_pipeline,fig_gpu_org,fig_divergence,fig_latency,fig_drawcalls,fig_frames,fig_flush,fig_quads,fig_sorting,fig_batch_inst,fig_batch_cull,fig_vignette,fig_problem_map,fig_lot_hierarchy,fig_lot_journey,fig_lot_sync,fig_g_stack,fig_g_ring,fig_g_swizzle,fig_g_ringmodels,fig_g2_memory,fig_g2_cp,fig_g2_fence,fig_g2_dram,fig_g3_stages,fig_g3_batching,fig_gz_memory,fig_gz_cp,fig_gz_vs]: f()
+# ---------- Giesen Part 4 ----------
+def fig_g4_pipeline():
+    s=S(720,610)
+    s.text(360,28,'Texture sampler pipeline',14,weight='bold',fill=NAVY)
+    F=(LNAVY,SOFT); G=(LGREEN,GREEN)
+    X=96; W=250
+    s.line(X+70,46,X+70,70,arrow=True); s.text(X+62,58,'texture state',9,'end',fill=MUTED)
+    s.line(X+170,46,X+170,70,arrow=True); s.text(X+178,58,'request: coordinates, command (from shader units)',9,'start',fill=MUTED)
+    def box(y,h,t,sub=None,f=F):
+        s.rect(X,y,W,h,*f); 
+        if sub: s.text(X+W/2,y+h/2-1,t,11,fill=NAVY); s.text(X+W/2,y+h/2+13,sub,8.5,fill=MUTED)
+        else: s.text(X+W/2,y+h/2+4,t,11,fill=NAVY)
+    box(72,34,'gradient calculation','only if not supplied (PS: from 2×2 quads)')
+    s.line(X+W/2,106,X+W/2,122,arrow=True)
+    box(124,34,'mip level calc / aniso setup','footprint size and shape from gradients')
+    s.line(X+W/2,158,X+W/2,182,arrow=True)
+    box(184,52,'texture address calculation','address mode, cube face, fixed point, swizzle …')
+    s.path(f'M{X},{230} L{X-24},{230} L{X-24},{190} L{X-2},{190}',stroke=ORANGE,arrow=True)
+    s.lines(X-28,212,['one pass','per sample','position'],8,anchor='end',fill=ORANGE)
+    s.line(X+W/2,236,X+W/2,262,arrow=True)
+    s.rect(X,264,W,120,*F); s.text(X+W/2,282,'wait for memory latency',11,fill=NAVY)
+    s.text(X+W/2,296,'hundreds of pipeline registers, no processing',8.5,fill=MUTED)
+    for r in range(3):
+        for k in range(8):
+            x=X+20+k*27; y=308+r*24
+            s.rect(x,y,16,14,WHITE,SOFT,sw=0.6)
+            if k<7: s.line(x+17,y+7,x+25,y+7,stroke=SOFT,sw=0.6,arrow=True)
+    s.line(X+W/2,384,X+W/2,410,arrow=True)
+    box(412,32,'bilinear filter','4 texels, weights from fractional position',G)
+    s.line(X+W/2,444,X+W/2,462,arrow=True)
+    box(464,30,'accumulate results','trilinear / anisotropic taps',G)
+    s.line(X+W/2,494,X+W/2,512,arrow=True)
+    box(514,30,'pack results','e.g. fewer bits for 8-bit formats')
+    s.line(X+W/2,544,X+W/2,580,arrow=True); s.text(X+W/2+8,566,'sample results → shader units (up to r, g, b, a)',9,'start',fill=MUTED)
+    s.rect(400,184,170,52,*F); s.text(485,204,'L1 texture cache',11,fill=NAVY); s.text(485,220,'small (4–8 KB) + smart',8.5,fill=MUTED)
+    s.rect(600,184,90,52,GREY,MUTED); s.text(645,204,'L2',11,fill=NAVY); s.text(645,220,'large, plain',8.5,fill=MUTED)
+    s.line(X+W+2,210,398,210,arrow=True); s.text(372,202,'addresses',9,fill=MUTED)
+    s.line(572,206,598,206,arrow=True); s.line(598,214,572,214,arrow=True)
+    s.line(645,182,645,150,arrow=True); s.line(651,150,651,182,arrow=True); s.text(648,142,'memory hub',9,fill=MUTED)
+    s.path(f'M485,238 L485,428 L{X+W+2},428',arrow=True); s.lines(478,410,['texels (already','decompressed)'],9,anchor='end',fill=MUTED)
+    s.rect(506,264,190,120,WHITE,ORANGE,dash='4 3')
+    s.lines(601,324,['Giesen’s own correction:','the loop over sample positions','sits before the wait (the unit','is fully pipelined). Weights and','a “last sample?” flag travel','down the pipe with each tap.'],9,fill=ORANGE)
+    s.save('g4-sampler-pipeline.svg')
+
+def fig_g4_filters():
+    s=S(720,330)
+    s.text(360,28,'Bilinear, trilinear and anisotropic filtering',14,weight='bold',fill=NAVY)
+    # (a) bilinear
+    ox,oy,c=40,80,80
+    s.text(ox+c,62,'(a) bilinear: 4 texels',11,weight='bold',fill=TEXT)
+    fx,fy=0.3,0.6
+    w=[[(1-fx)*(1-fy),fx*(1-fy)],[(1-fx)*fy,fx*fy]]
+    for j in range(2):
+        for i in range(2):
+            s.rect(ox+i*c,oy+j*c,c,c,LNAVY,SOFT)
+            s.text(ox+i*c+c/2,oy+j*c+c/2+4,f'{w[j][i]:.2f}',11,fill=NAVY)
+    px,py=ox+c/2+fx*c,oy+c/2+fy*c
+    s.raw(f'<circle cx="{px}" cy="{py}" r="5" fill="{ORANGE}"/>')
+    s.lines(ox+c,oy+2*c+30,['weights from the fractional','position (0.3, 0.6)'],9,fill=MUTED)
+    # (b) trilinear
+    ox=280
+    s.text(ox+90,62,'(b) trilinear: 2 × bilinear',11,weight='bold',fill=TEXT)
+    for k in range(4):
+        for j in range(4): s.rect(ox+k*20,oy+j*20,20,20,LNAVY,SOFT,sw=0.5)
+    for k in range(2):
+        for j in range(2): s.rect(ox+100+k*40,oy+j*40,40,40,LNAVY,SOFT,sw=0.5)
+    s.text(ox+40,oy+96,'mip 2',9,fill=MUTED); s.text(ox+140,oy+96,'mip 3',9,fill=MUTED)
+    s.rect(ox+20,oy+20,40,40,'none',ORANGE,sw=1.4); s.rect(ox+100,oy,80,80,'none',ORANGE,sw=1.4)
+    s.path(f'M{ox+40},{oy+112} L{ox+40},{oy+130} L{ox+90},{oy+142}',arrow=True); s.path(f'M{ox+140},{oy+112} L{ox+140},{oy+130} L{ox+92},{oy+142}',arrow=True)
+    s.rect(ox+40,oy+144,100,26,LGREEN,GREEN); s.text(ox+90,oy+161,'lerp 60 / 40 %',9.5,fill=GREEN)
+    s.lines(ox+90,oy+196,['LOD 2.4: blend the two','nearest mip levels (8 texels)'],9,fill=MUTED)
+    # (c) anisotropic
+    ox=510; c2=22
+    s.text(ox+88,62,'(c) anisotropic: N taps',11,weight='bold',fill=TEXT)
+    for k in range(8):
+        for j in range(8): s.rect(ox+k*c2,oy+j*c2,c2,c2,WHITE,RULE,sw=0.5)
+    cx,cy=ox+4*c2,oy+4*c2
+    s.raw(f'<ellipse cx="{cx}" cy="{cy}" rx="78" ry="16" transform="rotate(-35 {cx} {cy})" fill="{LORANGE}" fill-opacity="0.7" stroke="{ORANGE}" stroke-width="1.2"/>')
+    import math
+    a=math.radians(-35)
+    for t in (-54,-18,18,54):
+        s.raw(f'<circle cx="{cx+t*math.cos(a):.1f}" cy="{cy+t*math.sin(a):.1f}" r="4.5" fill="{GREEN}"/>')
+    s.lines(ox+88,oy+2*c+30,['pixel footprint is elongated:','4 trilinear taps along the long axis'],9,fill=MUTED)
+    s.text(360,314,'Each tap is the same bilinear/trilinear operation; anisotropic filtering just loops over several positions.',10,fill=MUTED,italic=True)
+    s.save('g4-filtering.svg')
+
+def fig_g4_reuse():
+    s=S(720,330)
+    s.text(360,28,'Why bilinear sampling needs about one new texel per pixel',14,weight='bold',fill=NAVY)
+    c=26
+    # (a) 1:1 mapping, raster order
+    ox,oy=40,80; Wn,Hn=10,6
+    s.text(ox+Wn*c/2,62,'(a) mipmapped, 1 texel ≈ 1 pixel',11,weight='bold',fill=TEXT)
+    cur=(5,2)
+    for j in range(Hn):
+        for i in range(Wn):
+            done = j<cur[1] or (j==cur[1] and i<cur[0])
+            s.rect(ox+i*c,oy+j*c,c,c,LNAVY if done else WHITE,RULE,sw=0.5)
+    fp=[(cur[0],cur[1]),(cur[0]+1,cur[1]),(cur[0],cur[1]+1),(cur[0]+1,cur[1]+1)]
+    for (i,j) in fp:
+        new=(i,j)==(cur[0]+1,cur[1]+1)
+        s.rect(ox+i*c+2,oy+j*c+2,c-4,c-4,LORANGE if new else LGREEN,ORANGE if new else GREEN,sw=1.2)
+    s.raw(f'<circle cx="{ox+cur[0]*c+c}" cy="{oy+cur[1]*c+c}" r="4" fill="{NAVY}"/>')
+    s.lines(ox+Wn*c/2,oy+Hn*c+26,['3 of the 4 texels were fetched for neighbouring pixels;','only 1 is new → ≈1 per pixel (rule of thumb: ~1.25)'],9.5,fill=NAVY)
+    # (b) no mipmaps, minified 2x
+    ox=400; Wn2=12
+    s.text(ox+Wn2*22/2,62,'(b) no mipmaps, texture minified 2×',11,weight='bold',fill=TEXT)
+    c3=22
+    for j in range(8):
+        for i in range(Wn2): s.rect(ox+i*c3,oy+j*c3,c3,c3,WHITE,RULE,sw=0.5)
+    for (pi,pj) in [(0,0),(1,0),(2,0),(3,0),(4,0),(5,0),(0,1),(1,1),(2,1)]:
+        f,st=(LORANGE,ORANGE)
+        s.rect(ox+pi*2*c3+2,oy+pj*2*c3+2,2*c3-4,2*c3-4,f,st,sw=1.1)
+        s.raw(f'<circle cx="{ox+pi*2*c3+c3}" cy="{oy+pj*2*c3+c3}" r="3" fill="{NAVY}"/>')
+    s.lines(ox+Wn2*c3/2,oy+8*c3+26,['pixel footprints no longer overlap:','4 new texels per pixel (worst case)'],9.5,fill=NAVY)
+    legend(s,150,316,[(LNAVY,SOFT,'pixels already shaded'),(LGREEN,GREEN,'texel already fetched'),(LORANGE,ORANGE,'new texel')])
+    s.save('g4-texel-reuse.svg')
+
+for f in [fig_memory,fig_cmdbuf,fig_pipeline,fig_gpu_org,fig_divergence,fig_latency,fig_drawcalls,fig_frames,fig_flush,fig_quads,fig_sorting,fig_batch_inst,fig_batch_cull,fig_vignette,fig_problem_map,fig_lot_hierarchy,fig_lot_journey,fig_lot_sync,fig_g_stack,fig_g_ring,fig_g_swizzle,fig_g_ringmodels,fig_g2_memory,fig_g2_cp,fig_g2_fence,fig_g2_dram,fig_g3_stages,fig_g3_batching,fig_gz_memory,fig_gz_cp,fig_gz_vs,fig_g4_pipeline,fig_g4_filters,fig_g4_reuse]: f()
 print(sorted(os.listdir(OUT)))
